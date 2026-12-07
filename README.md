@@ -1,6 +1,6 @@
 # stackspin
 
-An agent skill that turns a word, a logo or any picture into a spinning fake-3D pixel object. By [ENTYPER](https://entyper.dev).
+An agent skill that turns a word, a logo or any picture into a spinning fake-3D pixel object. By [ENTYPER](https://entyper.dev) · [@entyper on X](https://x.com/entyper).
 
 ![The word STACKSPIN and six pixel icons spinning as solid 3D objects](media/showcase.gif)
 
@@ -27,6 +27,18 @@ Ask your agent:
 - "Make my name spin in 3D."
 - "Turn logo.png into a spinning pixel logo with a transparent background for my README."
 - "Make a spinning coin from my avatar."
+
+## Made with it
+
+<img src="media/entyper.gif" width="320" alt="A pixel-art bust in a cap and sunglasses turning as a solid 3D object">
+
+My own avatar, cut out of its background and run through one command:
+
+```bash
+python3 skills/stackspin/scripts/stackspin.py image avatar.png bust.gif --grid 96 --size 320x320 --theme paper
+```
+
+Made something with it? Show me on [X](https://x.com/entyper).
 
 ## How it works
 
