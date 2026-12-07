@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>stackspin</title>
+<style>
+  :root { --bg:#11101a; --panel:#1b1a28; --line:#2c2a40; --ink:#ece8dc; --dim:#8a879c; --hot:#ffd666; }
+  * { box-sizing:border-box; }
+  html,body { height:100%; margin:0; background:var(--bg); color:var(--ink);
+    font:13px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; }
+  body { display:flex; flex-direction:column; }
+  header,footer { display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:8px 12px; }
+  header { border-bottom:1px solid var(--line); } footer { border-top:1px solid var(--line); color:var(--dim); }
+  header b { color:var(--hot); letter-spacing:.1em; margin-right:6px; }
+  button { font:inherit; color:var(--ink); background:var(--panel); border:1px solid var(--line);
+    padding:5px 10px; border-radius:3px; cursor:pointer; }
+  button:hover { border-color:var(--dim); }
+  button.on { background:var(--hot); color:#11101a; border-color:var(--hot); }
+  .gap { flex:1; } .sep { width:1px; height:18px; background:var(--line); margin:0 4px; }
+  main { flex:1; min-height:0; display:flex; align-items:center; justify-content:center; padding:10px; }
+  canvas { image-rendering:pixelated; image-rendering:crisp-edges; cursor:grab; touch-action:none;
+    box-shadow:0 0 0 1px var(--line), 0 14px 44px #0009; }
+  canvas.clear { background:repeating-conic-gradient(#24223a 0 25%, #1b1a28 0 50%) 0 0/16px 16px; }
+  canvas:active { cursor:grabbing; }
+</style>
+</head>
+<body>
+<header>
+  <b>STACKSPIN</b>
+  <button data-motion="spin">Spin</button>
+  <button data-motion="rock">Rock</button>
+  <button data-motion="hold">Hold</button>
+  <span class="sep"></span>
+  <button data-theme="ink">Ink</button>
+  <button data-theme="paper">Paper</button>
+  <button data-theme="none">Clear</button>
+  <span class="gap"></span>
+  <button id="save">Save PNG</button>
+</header>
+<main id="stage"><canvas id="c"></canvas></main>
+<footer><span id="hud"></span><span class="gap"></span><span>drag to turn and tilt</span></footer>
+<script>
+"use strict";
+const MODEL = /*__MODEL__*/null;
+const THEMES = {
+  ink:   { bg: [17, 16, 26],    dot: [36, 34, 54],    shadow: [9, 8, 15],      outline: [8, 7, 14] },
+  paper: { bg: [243, 236, 220], dot: [224, 214, 194], shadow: [212, 200, 178], outline: [36, 28, 44] },
+  none:  { bg: null, outline: [20, 16, 30] },
+};
+const TINT = [46, 26, 94], BANDS = 5;
+const LIGHT = (() => { const v = [-0.45, -0.55, 0.70], n = Math.hypot(...v); return v.map(x => x / n); })();
+const $ = id => document.getElementById(id);
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const b64 = s => Uint8Array.from(atob(s), ch => ch.charCodeAt(0));
+
+function demoModel() {            // a plain coin, shown when the page is opened without an embedded model
+  const W = 40, D = 6, Z = 40, rgba = new Uint8Array(Z * D * W * 4), nrm = new Int8Array(Z * D * W * 3);
+  for (let z = 0; z < Z; z++) for (let y = 0; y < D; y++) for (let x = 0; x < W; x++) {
+    const dx = x + 0.5 - W / 2, dz = z + 0.5 - Z / 2, r = Math.hypot(dx, dz);
+    if (r > W / 2) continue;
+    const i = (z * D + y) * W + x, face = y < 2 || y >= D - 2, ring = r > W / 2 - 4;
+    const c = face ? (ring ? [255, 196, 60] : [255, 226, 110]) : [170, 100, 44];
+    rgba.set([c[0], c[1], c[2], 255], i * 4);
+    const rim = r > W / 2 - 2;
+    nrm.set(rim ? [127 * dx / r, 0, 127 * dz / r] : [0, y < D / 2 ? -127 : 127, 0], i * 3);
+  }
+  return { W, D, Z, rgba, nrm, elev: 24, theme: "ink", motion: "spin", outline: true, size: [240, 240], title: "coin" };
+}
+const M = MODEL ? { ...MODEL, rgba: b64(MODEL.rgba), nrm: new Int8Array(b64(MODEL.nrm).buffer) } : demoModel();
+const [RW, RH] = M.size;
+const cv = $("c"), ctx = cv.getContext("2d");
+cv.width = RW; cv.height = RH;
+const frame = ctx.createImageData(RW, RH), buf = frame.data;
+const lit = new Uint8Array(M.Z * M.D * M.W * 3), alpha = new Uint8Array(RW * RH);
+const foot = new Uint8Array(M.D * M.W);
+for (let z = 0; z < M.Z; z++) for (let i = 0; i < M.D * M.W; i++) if (M.rgba[(z * M.D * M.W + i) * 4 + 3]) foot[i] = 1;
+
+const state = { theta: -28, elev: M.elev, theme: M.theme, motion: M.motion, t: 0 };
+
+function render() {
+  const { W, D, Z } = M, th = THEMES[state.theme];
+  const e = state.elev * Math.PI / 180, a = state.theta * Math.PI / 180;
+  const c = Math.cos(a), sn = Math.sin(a), se = Math.sin(e), diam = Math.hypot(W, D);
+  const s = Math.min(0.86 * RW / diam, 0.80 * RH / (Z * Math.cos(M.elev * Math.PI / 180) + diam * Math.sin(M.elev * Math.PI / 180)));
+  const cy = RH / 2 + Z * s * Math.cos(M.elev * Math.PI / 180) / 2, cx = RW / 2, lift = s * Math.cos(e);
+  const Lx = LIGHT[0] * c + LIGHT[1] * sn, Ly = -LIGHT[0] * sn + LIGHT[1] * c, Lz = LIGHT[2];
+
+  for (let i = 0, n = Z * D * W; i < n; i++) {           // light every voxel once per frame
+    if (!M.rgba[i * 4 + 3]) continue;
+    const d = (M.nrm[i * 3] * Lx + M.nrm[i * 3 + 1] * Ly + M.nrm[i * 3 + 2] * Lz) / 127;
+    const q = Math.round(clamp(0.30 + 0.80 * clamp(d, 0, 1), 0, 1) * (BANDS - 1)) / (BANDS - 1);
+    const dark = Math.min(0.50 + 0.56 * q, 1), t = (1 - q) * 0.10, hi = clamp(q - 0.75, 0, 1) * 0.6;
+    const pw = [1, 1.35, 1.08];
+    for (let k = 0; k < 3; k++) {
+      let v = M.rgba[i * 4 + k] * Math.pow(dark, pw[k]);
+      v = v * (1 - t) + TINT[k] * t;
+      lit[i * 3 + k] = clamp(v + (255 - v) * hi, 0, 255);
+    }
+  }
+  buf.fill(0); alpha.fill(0);
+  const hx = W / 2, hy = D / 2;
+  let minX = 1e9, maxX = -1e9, dv0 = 1e9, dv1 = -1e9;
+  for (const mx of [-hx, hx]) for (const my of [-hy, hy]) {
+    const X = mx * c - my * sn, dv = mx * sn + my * c;
+    minX = Math.min(minX, X); maxX = Math.max(maxX, X); dv0 = Math.min(dv0, dv); dv1 = Math.max(dv1, dv);
+  }
+  const x0 = Math.max(0, Math.floor(cx + minX * s) - 1), x1 = Math.min(RW, Math.ceil(cx + maxX * s) + 1);
+  const steps = Math.max(1, Math.ceil(lift));
+  const sheet = (baseY, fn) => {                          // inverse-map one horizontal slice onto the screen
+    const y0 = Math.max(0, Math.floor(baseY - dv1 * s * se) - 1), y1 = Math.min(RH, Math.ceil(baseY - dv0 * s * se) + 1);
+    for (let y = y0; y < y1; y++) {
+      const dv = -(y + 0.5 - baseY) / (s * se);
+      for (let x = x0; x < x1; x++) {
+        const X = (x + 0.5 - cx) / s;
+        const ix = Math.floor(X * c + dv * sn + hx), iy = Math.floor(-X * sn + dv * c + hy);
+        if (ix >= 0 && ix < W && iy >= 0 && iy < D) fn(x, y, iy * W + ix);
+      }
+    }
+  };
+  for (let z = 0; z < Z; z++) {                           // bottom layer first, each drawn `steps` px thick
+    const off = z * D * W;
+    sheet(cy - z * lift, (x, y, j) => {
+      const i = off + j;
+      if (!M.rgba[i * 4 + 3]) return;
+      for (let k = 0; k < steps && y - k >= 0; k++) {
+        const o = ((y - k) * RW + x) * 4;
+        buf[o] = lit[i * 3]; buf[o + 1] = lit[i * 3 + 1]; buf[o + 2] = lit[i * 3 + 2]; buf[o + 3] = 255;
+        alpha[(y - k) * RW + x] = 1;
+      }
+    });
+  }
+  if (M.outline) {
+    const ol = th.outline;
+    for (let y = 0; y < RH; y++) for (let x = 0; x < RW; x++) {
+      if (alpha[y * RW + x]) continue;
+      let near = false;
+      for (let dy = -1; dy <= 1 && !near; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const yy = y + dy, xx = x + dx;
+        if (yy >= 0 && yy < RH && xx >= 0 && xx < RW && alpha[yy * RW + xx] === 1) { near = true; break; }
+      }
+      if (near) { const o = (y * RW + x) * 4; buf[o] = ol[0]; buf[o + 1] = ol[1]; buf[o + 2] = ol[2]; buf[o + 3] = 255; alpha[y * RW + x] = 2; }
+    }
+  }
+  if (th.bg) {
+    const put = (x, y, col) => { if (x < 0 || x >= RW || alpha[y * RW + x]) return;
+      const o = (y * RW + x) * 4; buf[o] = col[0]; buf[o + 1] = col[1]; buf[o + 2] = col[2]; buf[o + 3] = 255; };
+    const off = Math.max(2, Math.round(s * 1.2)), shadow = new Uint8Array(RW * RH);
+    sheet(cy + 2, (x, y, j) => { if (foot[j] && x + off < RW) shadow[y * RW + x + off] = 1; });
+    for (let y = 0; y < RH; y++) for (let x = 0; x < RW; x++)
+      put(x, y, shadow[y * RW + x] ? th.shadow : (x % 16 === 8 && y % 16 === 8) ? th.dot : th.bg);
+  }
+  ctx.putImageData(frame, 0, 0);
+}
+
+let last = 0, drag = null;
+function tick(now) {
+  const dt = Math.min(0.05, (now - last) / 1000 || 0); last = now;
+  if (!drag) {
+    state.t += dt;
+    if (state.motion === "spin") state.theta += 90 * dt;
+    else if (state.motion === "rock") state.theta = 42 * Math.sin(state.t * Math.PI / 2);
+  }
+  render();
+  $("hud").textContent = `${M.title || ""}  ${M.W}x${M.D}x${M.Z} voxels  angle ${(((state.theta % 360) + 360) % 360).toFixed(0)}  tilt ${state.elev.toFixed(0)}`;
+  requestAnimationFrame(tick);
+}
+function setOn(attr, val) { document.querySelectorAll(`[data-${attr}]`).forEach(b => b.classList.toggle("on", b.dataset[attr] === val)); }
+document.querySelectorAll("[data-motion]").forEach(b => b.addEventListener("click", () => { state.motion = b.dataset.motion; state.t = 0; setOn("motion", state.motion); }));
+document.querySelectorAll("[data-theme]").forEach(b => b.addEventListener("click", () => {
+  state.theme = b.dataset.theme; setOn("theme", state.theme); cv.classList.toggle("clear", state.theme === "none"); }));
+cv.addEventListener("pointerdown", e => { drag = { x: e.clientX, y: e.clientY, theta: state.theta, elev: state.elev }; cv.setPointerCapture(e.pointerId); });
+cv.addEventListener("pointermove", e => { if (!drag) return;
+  state.theta = drag.theta - (e.clientX - drag.x) * 0.6; state.elev = clamp(drag.elev + (e.clientY - drag.y) * 0.25, 8, 75); });
+for (const ev of ["pointerup", "pointercancel"]) cv.addEventListener(ev, () => { drag = null; });
+$("save").addEventListener("click", () => {
+  const k = 4, c2 = document.createElement("canvas"); c2.width = RW * k; c2.height = RH * k;
+  const g = c2.getContext("2d"); g.imageSmoothingEnabled = false; g.drawImage(cv, 0, 0, c2.width, c2.height);
+  const a = document.createElement("a"); a.download = "stackspin.png"; a.href = c2.toDataURL("image/png"); a.click();
+});
+function fitCanvas() {
+  const r = $("stage").getBoundingClientRect(), k = Math.max(1, Math.floor(Math.min((r.width - 20) / RW, (r.height - 20) / RH)));
+  cv.style.width = RW * k + "px"; cv.style.height = RH * k + "px";
+}
+addEventListener("resize", fitCanvas);
+if (!THEMES[state.theme]) state.theme = "ink";
+if (!["spin", "rock", "hold"].includes(state.motion)) state.motion = "spin";
+setOn("motion", state.motion); setOn("theme", state.theme); cv.classList.toggle("clear", state.theme === "none");
+window.stackspin = { state, render, model: M };
+fitCanvas(); requestAnimationFrame(tick);
+</script>
+</body>
+</html>
